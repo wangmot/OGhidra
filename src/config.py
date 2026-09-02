@@ -30,7 +30,7 @@ class OllamaConfig(BaseModel):
     model: str = Field(default="gemma3:27b", min_length=1, description="Model name cannot be empty", env="OLLAMA_MODEL")
     # Embedding model for vector operations
     embedding_model: str = Field(default="nomic-embed-text", min_length=1, description="Embedding model name cannot be empty", env="OLLAMA_EMBEDDING_MODEL")
-    timeout: int = Field(ge=1, le=600, default=120, description="Timeout for requests in seconds (1-600)", env="OLLAMA_TIMEOUT")
+    timeout: int = Field(ge=1, le=600, default=600, description="Timeout for requests in seconds (1-600)", env="OLLAMA_TIMEOUT")
     username: str = Field(default=None, env="OLLAMA_USERNAME")
     password: str = Field(default=None, env="OLLAMA_PASSWORD")
     
@@ -1413,13 +1413,13 @@ class BridgeConfig(BaseSettings):
     log_file: str = Field(default="bridge.log", description="Log file path")
     log_console: bool = True
     log_file_enabled: bool = True
-    context_limit: int = Field(ge=1, le=50, default=25, description="Context limit for conversations (1-50)")
+    context_limit: int = Field(ge=1, le=50, default=50, description="Context limit for conversations (1-50)")
     max_steps: int = Field(ge=1, le=100, default=5, description="Maximum steps for task execution (1-100)")
     
     # CAG Configuration
     cag_enabled: bool = True
     cag_knowledge_cache_enabled: bool = True
-    cag_token_limit: int = Field(ge=100, le=50000, default=2000, description="CAG token limit (100-50000)")
+    cag_token_limit: int = Field(ge=100, le=50000, default=50000, description="CAG token limit (100-50000)")
 
     # Enable or disable Context-Augmented Generation
     enable_cag: bool = True

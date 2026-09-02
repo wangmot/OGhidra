@@ -312,3 +312,25 @@ uv.lock
 # Gradle project files for GhidraMCP caught by python's gitignore above.
 !OGhidraMCP/Module.manifest
 !OGhidraMCP/src/main/resources/Module.manifest
+
+Google-gemma-1/
+Google-gemma-2/
+Google-gemma-3/
+automated_runs-gemma4:26-1/
+automated_runs-gemma4:26-2/
+automated_runs-gemma4:26-3/
+automated_runs-andy/
+automated_runs-gpt-oss/
+
+eratosthenes-ollama.crt
+hexed_gemma426_1.csv
+hexed_gemma426_2.csv
+MS_gemma426_3.csv
+OGhidra_vllm_benchmarking.csv
+
+.vscode/
+accuracy_script.py
+automated_runner.py
+automated_runner_multi_prompt.py
+benchmarking_metrics.py
+calculate_metrics.py
