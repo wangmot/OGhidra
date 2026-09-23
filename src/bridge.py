@@ -2252,6 +2252,19 @@ You can help analyze binary files by executing commands through GhidraMCP."""
         
         # Generate planning response with properly separated prompts
         response = self.ollama.generate_with_phase(user_prompt, phase="planning", system_prompt=system_prompt)
+
+        self.logger.info(
+            "[LLM RETURN] phase=planning type=%s is_none=%s length=%s preview=%r",
+            type(response).__name__,
+            response is None,
+            len(response) if isinstance(response, str) else None,
+            response[:200] if isinstance(response, str) else response
+        )
+
+        response = self._validate_llm_response(
+            response,
+            phase="planning"
+        )
         
         # Extract plan
         self.current_plan = response
@@ -2846,6 +2859,21 @@ If investigation is incomplete or name is too generic, use EXECUTE to call tools
                 phase="execution",
                 system_prompt=system_prompt
             )
+            self.logger.info(
+                "[LLM RETURN] phase=execution step=%d type=%s is_none=%s length=%s preview=%r",
+                step,
+                type(response).__name__,
+                response is None,
+                len(response) if isinstance(response, str) else None,
+                response[:200] if isinstance(response, str) else response
+            )
+
+            response = self._validate_llm_response(
+                response,
+                phase="execution",
+                step=step
+            )
+
             print(f"[Bridge] Received AI response (len={len(response)})")
             
             self.logger.info(f"Received execution loop response: {response[:100]}...")
@@ -3595,140 +3623,195 @@ If done: "INVESTIGATION COMPLETE"
         
         return findings
     
-    def _consolidate_findings_hybrid(self, exec_results: ExecutionPhaseResults, 
-                                      formatted_ranked: str, formatted_hints: str) -> dict:
+    def _consolidate_findings_hybrid(
+    self,
+    exec_results: ExecutionPhaseResults,
+    formatted_ranked: str,
+    formatted_hints: str
+) -> dict:
         """
         Phase 3a: Consolidate findings using ranked results and correlation hints.
-        
-        This replaces the original _consolidate_findings with hybrid context.
-        
-        Args:
-            exec_results: Full execution results (for metadata)
-            formatted_ranked: Pre-formatted ranked results by category
-            formatted_hints: Pre-formatted correlation hints
-            
-        Returns:
-            Structured dict with consolidated findings
         """
+
         self.logger.info("🔍 Phase 3a: Consolidating findings (hybrid)...")
-        
-        # Build prompt with ranked results + hints
+
         consolidation_prompt = f"""
-## Task: Extract Structured Findings
+    ## Task: Extract Structured Findings
 
-You are analyzing binary analysis results that have been ranked by relevance and include cross-tool correlations.
+    You are analyzing binary analysis results that have been ranked by relevance and include cross-tool correlations.
 
-## Investigation Goal
-{exec_results.goal}
+    ## Investigation Goal
+    {exec_results.goal}
 
-## Ranked Results ({exec_results.total_steps} total steps, showing top per category)
-{formatted_ranked}
+    ## Ranked Results ({exec_results.total_steps} total steps, showing top per category)
+    {formatted_ranked}
 
-{formatted_hints}
+    {formatted_hints}
 
-## Required Output Format
+    ## Required Output Format
 
-Return ONLY valid JSON with this exact structure (no markdown, no explanation):
+    Return ONLY valid JSON with this exact structure (no markdown, no explanation):
 
-{{
-  "binary_purpose": "Brief 1-2 sentence description of what the binary does",
-  "security_apis": [
-    {{"address": "0x...", "name": "API_Name", "context": "How it's used (1 sentence)"}}
-  ],
-  "investigation_leads": [
-    {{"address": "0x...", "observation": "What you observed", "hypothesis": "What this might indicate", "priority": "HIGH/MEDIUM/LOW", "next_step": "Specific action to verify"}}
-  ],
-  "artifacts": [
-    {{"address": "0x...", "type": "manifest/string/key", "value": "The actual content (truncated if long)"}}
-  ],
-  "key_functions": [
-    {{"address": "0x...", "name": "Function name", "purpose": "What it does"}}
-  ],
-  "investigation_gaps": [
-    "What aspect still needs investigation"
-  ],
-  "recommended_next_steps": [
-    "Specific action or tool to use next"
-  ]
-}}
+    {{
+    "binary_purpose": "Brief 1-2 sentence description of what the binary does",
+    "security_apis": [
+        {{"address": "0x...", "name": "API_Name", "context": "How it's used (1 sentence)"}}
+    ],
+    "investigation_leads": [
+        {{"address": "0x...", "observation": "What you observed", "hypothesis": "What this might indicate", "priority": "HIGH/MEDIUM/LOW", "next_step": "Specific action to verify"}}
+    ],
+    "artifacts": [
+        {{"address": "0x...", "type": "manifest/string/key", "value": "The actual content (truncated if long)"}}
+    ],
+    "key_functions": [
+        {{"address": "0x...", "name": "Function name", "purpose": "What it does"}}
+    ],
+    "investigation_gaps": [
+        "What aspect still needs investigation"
+    ],
+    "recommended_next_steps": [
+        "Specific action or tool to use next"
+    ]
+    }}
 
-RULES:
-1. Include items based on EVIDENCE from the ranked results above
-2. PAY SPECIAL ATTENTION to the Cross-Tool Correlations - these are high-value patterns
-3. investigation_leads captures patterns you find interesting or suspicious
-4. investigation_gaps identifies what's still unknown
-5. recommended_next_steps suggests specific tools/actions for follow-up
-6. Limit each array to the 10 MOST IMPORTANT items
-7. Keep descriptions concise (under 100 chars)
-8. If no items for a category, use an empty array []
-9. Return ONLY the JSON object, nothing else
-"""
-        
-        system_prompt = """You are a binary analysis expert extracting structured findings.
-Output ONLY valid JSON. No markdown code blocks. No explanations. Just the JSON object."""
-        
+    RULES:
+    1. Include items based on EVIDENCE from the ranked results above
+    2. PAY SPECIAL ATTENTION to the Cross-Tool Correlations
+    3. investigation_leads captures patterns you find interesting or suspicious
+    4. investigation_gaps identifies what's still unknown
+    5. recommended_next_steps suggests specific tools/actions for follow-up
+    6. Limit each array to the 10 MOST IMPORTANT items
+    7. Keep descriptions concise (under 100 chars)
+    8. If no items for a category, use an empty array []
+    9. Return ONLY the JSON object, nothing else
+    """
+
+        system_prompt = (
+            "You are a binary analysis expert extracting structured findings. "
+            "Output ONLY valid JSON. No markdown code blocks. "
+            "No explanations. Just the JSON object."
+        )
+
         try:
             response = self.ollama.generate(
                 prompt=consolidation_prompt,
                 system_prompt=system_prompt,
                 phase="analysis",
-                max_tokens=getattr(self.llm_config, 'analysis_consolidation_max_tokens', 1200)
+                max_tokens=getattr(
+                    self.llm_config,
+                    "analysis_consolidation_max_tokens",
+                    3000,  #default increased from 1200 to 3000
+                ),
             )
-            
-            # CRITICAL: Check if response is empty (happens with reasoning models)
-            if not response or len(response.strip()) == 0:
-                self.logger.error("⚠️  Consolidation returned EMPTY response - likely exhausted tokens on reasoning")
-                self.logger.info("📝 Generating minimal findings structure from raw results...")
-                return self._generate_minimal_findings_from_raw(exec_results, formatted_ranked, formatted_hints)
-            
-            # Clean response - remove any markdown code blocks if present
+
+            # handle None, empty strings, and non-string responses
+            if not isinstance(response, str) or not response.strip():
+                self.logger.warning(
+                    "Consolidation returned empty or non-string output; "
+                    "using raw-result fallback."
+                )
+                return self._generate_minimal_findings_from_raw(
+                    exec_results,
+                    formatted_ranked,
+                    formatted_hints,
+                )
+
+            # Clean response text
             cleaned = response.strip()
+
+            # Remove markdown code fences if the model added them
             if cleaned.startswith("```"):
-                lines = cleaned.split("\n")
-                lines = [l for l in lines if not l.startswith("```")]
-                cleaned = "\n".join(lines)
-            
-            # Try to parse JSON
-            findings = json.loads(cleaned)
-            
-            # Validate required keys
-            required_keys = ["binary_purpose", "security_apis", "investigation_leads", 
-                           "artifacts", "key_functions", "investigation_gaps", "recommended_next_steps"]
+                lines = cleaned.splitlines()
+
+                # remove only an opening JSON fence
+                if lines and lines[0].strip().lower() in ("```", "```json"):
+                    lines = lines[1:]
+
+                # remove only a final closing fence
+                if lines and lines[-1].strip() == "```":
+                    lines = lines[:-1]
+
+                cleaned = "\n".join(lines).strip()
+
+            # Parse model output
+            try:
+                findings = json.loads(cleaned)
+
+            except json.JSONDecodeError as json_error:
+                # NEW: Invalid model JSON no longer falls through to an empty result.
+                self.logger.warning(
+                    "JSON parse failed in hybrid consolidation: %s",
+                    json_error,
+                )
+                self.logger.warning(
+                    "Using raw-result fallback because structured consolidation failed."
+                )
+
+                return self._generate_minimal_findings_from_raw(
+                    exec_results,
+                    formatted_ranked,
+                    formatted_hints,
+                )
+
+            # Valid JSON may still be the wrong type
+            if not isinstance(findings, dict):
+                self.logger.warning(
+                    "Consolidation JSON was valid but not an object: %s",
+                    type(findings).__name__,
+                )
+
+                return self._generate_minimal_findings_from_raw(
+                    exec_results,
+                    formatted_ranked,
+                    formatted_hints,
+                )
+
+            # Validate required keys.
+            required_keys = [
+                "binary_purpose",
+                "security_apis",
+                "investigation_leads",
+                "artifacts",
+                "key_functions",
+                "investigation_gaps",
+                "recommended_next_steps",
+            ]
+
             for key in required_keys:
                 if key not in findings:
-                    findings[key] = [] if key != "binary_purpose" else "Unknown"
-            
-            self.logger.info(f"✅ Consolidated (hybrid): {len(findings.get('security_apis', []))} APIs, "
-                           f"{len(findings.get('investigation_leads', []))} leads, "
-                           f"{len(findings.get('investigation_gaps', []))} gaps")
-            
+                    findings[key] = (
+                        "Unknown" if key == "binary_purpose" else []
+                    )
+
+            self.logger.info(
+                "✅ Consolidated (hybrid): %s APIs, %s leads, %s gaps",
+                len(findings.get("security_apis", [])),
+                len(findings.get("investigation_leads", [])),
+                len(findings.get("investigation_gaps", [])),
+            )
+
             return findings
-            
-        except json.JSONDecodeError as e:
-            self.logger.warning(f"JSON parse failed in hybrid consolidation: {e}")
-            return {
-                "binary_purpose": "Analysis consolidation failed - see raw results",
-                "security_apis": [],
-                "investigation_leads": [],
-                "artifacts": [],
-                "key_functions": [],
-                "investigation_gaps": ["Consolidation failed - check logs"],
-                "recommended_next_steps": ["Retry analysis"],
-                "_raw_response": response[:2000] if response else ""
-            }
+
         except Exception as e:
+            # This remains only for unexpected errors such as
+            # network failures, client failures, or unexpected runtime errors.
             self.logger.error(f"Hybrid consolidation failed: {e}")
-            # Fail-open: return a minimal structure plus compact previews so the run is usable even
-            # under 429/504 conditions.
+
             ranked_preview = formatted_ranked
             hints_preview = formatted_hints
+
             try:
                 if self.result_compactor is not None:
-                    ranked_preview = self.result_compactor._cap_chars(str(formatted_ranked))
-                    hints_preview = self.result_compactor._cap_chars(str(formatted_hints))
+                    ranked_preview = self.result_compactor._cap_chars(
+                        str(formatted_ranked)
+                    )
+                    hints_preview = self.result_compactor._cap_chars(
+                        str(formatted_hints)
+                    )
                 else:
                     ranked_preview = str(formatted_ranked)[:1500]
                     hints_preview = str(formatted_hints)[:800]
+
             except Exception:
                 ranked_preview = str(formatted_ranked)[:1500]
                 hints_preview = str(formatted_hints)[:800]
@@ -3739,8 +3822,13 @@ Output ONLY valid JSON. No markdown code blocks. No explanations. Just the JSON 
                 "investigation_leads": [],
                 "artifacts": [],
                 "key_functions": [],
-                "investigation_gaps": ["LLM consolidation failed; see ranked preview"],
-                "recommended_next_steps": ["Retry analysis", "Use get_cached_result for key steps"],
+                "investigation_gaps": [
+                    "LLM consolidation failed; see ranked preview"
+                ],
+                "recommended_next_steps": [
+                    "Retry analysis",
+                    "Use get_cached_result for key steps",
+                ],
                 "_ranked_preview": ranked_preview,
                 "_correlation_preview": hints_preview,
             }
@@ -7545,6 +7633,45 @@ Now generate the JSON report based on this data.
             return match.group(1).lower()
 
         return None
+
+    def _validate_llm_response(
+        self,
+        response,
+        phase: str,
+        step: Optional[int] = None
+    ) -> str:
+        """Validate and normalize an LLM response at the bridge boundary."""
+
+        location = phase
+        if step is not None:
+            location += f" step {step}"
+
+        if response is None:
+            self.logger.error(
+                "LLM client returned None during %s",
+                location
+            )
+            raise RuntimeError(
+                f"LLM client returned None during {location}"
+            )
+
+        if not isinstance(response, str):
+            self.logger.error(
+                "LLM client returned %s during %s",
+                type(response).__name__,
+                location
+            )
+            response = str(response)
+
+        self.logger.info(
+            "LLM response received during %s: type=%s length=%d preview=%r",
+            location,
+            type(response).__name__,
+            len(response),
+            response[:200]
+        )
+
+        return response
 
 def main():
     """Main entry point for the bridge application."""

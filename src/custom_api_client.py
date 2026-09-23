@@ -428,6 +428,10 @@ class CustomAPIClient:
         
         # Model-specific detection and adjustments
         model_lower = effective_model.lower()
+
+        # GPT-OSS/vLLM might place response text in 'reasoning' field
+        # and return 'content' as null.
+        is_gpt_oss_model = "gpt-oss" in model_lower
         
         # Detect Claude models (Anthropic/Bedrock)
         is_claude_model = any(x in model_lower for x in ['claude', 'anthropic'])
@@ -525,12 +529,81 @@ class CustomAPIClient:
             data = response.json()
             
             # Extract response
-            if 'choices' in data and len(data['choices']) > 0:
-                response_text = data['choices'][0].get('message', {}).get('content', '')
+            # if 'choices' in data and len(data['choices']) > 0:
+            #     response_text = data['choices'][0].get('message', {}).get('content', '')
+            # else:
+            #     self.logger.warning("Unexpected Custom API response format")
+            #     response_text = ''
+
+            # Extract and validate response
+            if not isinstance(data, dict):
+                raise ValueError(
+                    f"Custom API returned a non-object response: {type(data).__name__}"
+                )
+
+            choices = data.get("choices") or []
+
+            if not choices or not isinstance(choices[0], dict):
+                raise ValueError(
+                    f"Custom API response has no valid choices: {data!r}"
+                )
+
+            first_choice = choices[0]
+            message = first_choice.get("message")
+
+            if not isinstance(message, dict):
+                raise ValueError(
+                    f"Custom API message is invalid: {message!r}"
+                )
+
+            content = message.get("content")
+            reasoning = message.get("reasoning")
+            finish_reason = first_choice.get("finish_reason")
+
+            self.logger.warning(
+                "[Custom API] Response fields: model=%s phase=%s "
+                "content_type=%s content_length=%s "
+                "reasoning_type=%s reasoning_length=%s "
+                "finish_reason=%r",
+                effective_model,
+                phase,
+                type(content).__name__ if content is not None else "None",
+                len(content) if isinstance(content, str) else None,
+                type(reasoning).__name__ if reasoning is not None else "None",
+                len(reasoning) if isinstance(reasoning, str) else None,
+                finish_reason,
+            )
+
+            if content is not None:
+                response_text = content if isinstance(content, str) else str(content)
+
+            # gpt-oss fallback
+            elif (
+                is_gpt_oss_model
+                and isinstance(reasoning, str)
+                and reasoning.strip()
+            ):
+                self.logger.warning(
+                    "[Custom API] Using reasoning fallback because content is null: "
+                    "model=%s phase=%s request_id=%s",
+                    effective_model,
+                    phase,
+                    request_id,
+                )
+                response_text = reasoning
+
+            #null content from any other model should still be an error
             else:
-                self.logger.warning("Unexpected Custom API response format")
-                response_text = ''
-            
+                raise ValueError(
+                    f"Custom API returned null content: {data!r}"
+                )
+
+            if not response_text.strip():
+                self.logger.warning(
+                    "[Custom API] Model returned an empty string, request_id=%s",
+                    request_id,
+                )
+
             # Log success
             if self.llm_logging_enabled:
                 duration_ms = (time.time() - start_time) * 1000 if start_time else 0
